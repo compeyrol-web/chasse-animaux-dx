@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Chasse aux balises DX</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+  :root {
+    --fond: #12303a;
+    --fond-2: #1b4350;
+    --carte: #fff8e6;
+    --texte: #fff8e6;
+    --encre: #2a1d0a;
+    --or: #ffb627;
+    --orange: #ff7a1a;
+    --vert: #3ddc84;
+    --eteint: #2c5967;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: radial-gradient(120% 80% at 50% 0%, var(--fond-2), var(--fond));
+    color: var(--texte);
+    font-family: "Baloo 2", "Trebuchet MS", "Segoe UI", system-ui, sans-serif;
+    padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+    display: flex; flex-direction: column; align-items: center; gap: 16px;
+  }
+  main { width: 100%; max-width: 420px; display: flex; flex-direction: column; gap: 16px; }
+  h1 { font-size: 1.3rem; margin: 4px 0 0; text-align: center; font-weight: 700; }
+
+  .cible {
+    background: var(--carte); color: var(--encre);
+    border-radius: 28px; padding: 20px 16px 16px;
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+    transition: transform .25s ease, box-shadow .25s ease;
+  }
+  .cible.trouve { transform: scale(1.03); box-shadow: 0 0 0 6px var(--vert); }
+  .portrait {
+    width: 168px; height: 168px; border-radius: 50%;
+    background: var(--or); display: grid; place-items: center;
+    overflow: hidden; font-size: 104px; line-height: 1;
+  }
+  .portrait img { width: 100%; height: 100%; object-fit: cover; }
+  .nom { font-size: 2rem; font-weight: 800; margin: 4px 0 0; }
+  .etat { font-size: 1.05rem; min-height: 1.5em; text-align: center; }
+
+  .jauge {
+    display: flex; align-items: flex-end; justify-content: center; gap: 6px;
+    height: 120px; padding: 0 4px;
+  }
+  .barre {
+    flex: 1; max-width: 28px; border-radius: 6px 6px 3px 3px;
+    background: var(--eteint); transition: background .2s ease;
+  }
+  .barre.on { background: var(--or); }
+  .barre.on.chaud { background: var(--orange); }
+  .barre.on.max { background: var(--vert); }
+
+  button, .champ {
+    font: inherit; border-radius: 16px; border: 0; padding: 14px 16px;
+  }
+  button.principal {
+    background: var(--or); color: var(--encre); font-weight: 800; font-size: 1.2rem;
+    min-height: 56px;
+  }
+  button.principal:active { background: var(--orange); }
+  button:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  button.discret { background: transparent; color: var(--texte); border: 2px solid var(--eteint); }
+
+  details { background: rgba(0,0,0,.2); border-radius: 16px; padding: 10px 14px; }
+  summary { cursor: pointer; font-weight: 700; }
+  details label { display: block; margin: 12px 0 4px; font-size: .95rem; }
+  .champ { width: 100%; background: var(--carte); color: var(--encre); }
+  .note { font-size: .85rem; opacity: .85; margin: 8px 0 0; }
+  .mesure { text-align: center; font-size: .85rem; opacity: .7; min-height: 1.2em; }
+  .erreur { color: #ffd0c2; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Retrouve la balise !</h1>
+
+  <section class="cible" id="cible" aria-live="polite">
+    <div class="portrait" id="portrait"></div>
+    <p class="nom" id="nom"></p>
+    <p class="etat" id="etat">Appuie sur « Chercher » puis choisis la balise.</p>
+  </section>
+
+  <div class="jauge" id="jauge" role="img" aria-label="Force du signal"></div>
+  <div class="mesure" id="mesure"></div>
+
+  <button class="principal" id="btnChercher">Chercher</button>
+
+  <details>
+    <summary>Réglages</summary>
+    <label for="bleNom">Nom Bluetooth de cette balise (ex. CP27-1A2B)</label>
+    <input class="champ" id="bleNom" placeholder="vide = détecter la première fois" autocapitalize="characters">
+    <p class="note">Laisse vide la première fois : choisis la balise dans la liste, son nom sera enregistré tout seul.</p>
+
+    <button class="discret" id="btnNfc" style="width:100%;margin-top:12px">Activer la lecture NFC</button>
+    <button class="discret" id="btnAssocier" style="width:100%;margin-top:8px">Associer un tag NFC au lion</button>
+    <p class="note" id="nfcInfo"></p>
+
+    <label for="test">Tester la jauge sans balise</label>
+    <input type="range" id="test" min="-100" max="-30" value="-100" style="width:100%">
+    <button class="discret" id="btnTestOff" style="margin-top:8px;width:100%">Arrêter le test</button>
+  </details>
+</main>
+
+<script>
+// ---------- Réglages faciles à modifier ----------
+const RSSI_LOIN = -90;     // 0 barre (très loin)
+const RSSI_PROCHE = -48;   // 10 barres (collé à la balise)
+const NB_BARRES = 10;
+const PERTE_SIGNAL_MS = 4000;  // sans pub BLE pendant 4 s = signal perdu
+const LISSAGE = 5;             // moyenne sur les 5 dernières mesures
+// 10 barres (vertes) = « Tu brûles ! » ; « Trouvé ! » = le téléphone lit le tag NFC du DX
+
+// Liste des balises du jeu. Ajoute les autres ici plus tard.
+// image : mets un fichier à côté de la page (ex. 'lion.jpg') ; sinon l'émoji sert d'image.
+const BALISES = [
+  { id: 'lion', nom: 'Le Lion', emoji: '🦁', image: '', ble: '' },
+];
+const CIBLE = BALISES[0];
+
+// ---------- Mémoire locale du nom BLE ----------
+const CLE = 'dx_ble_' + CIBLE.id;
+try { CIBLE.ble = localStorage.getItem(CLE) || CIBLE.ble; } catch (e) {}
+
+// ---------- Interface ----------
+const $ = id => document.getElementById(id);
+$('nom').textContent = CIBLE.nom;
+$('bleNom').value = CIBLE.ble;
+const portrait = $('portrait');
+if (CIBLE.image) {
+  const img = document.createElement('img');
+  img.src = CIBLE.image; img.alt = CIBLE.nom;
+  img.onerror = () => { portrait.textContent = CIBLE.emoji; img.remove(); };
+  portrait.appendChild(img);
+} else portrait.textContent = CIBLE.emoji;
+
+const jauge = $('jauge');
+const barres = [];
+for (let i = 0; i < NB_BARRES; i++) {
+  const b = document.createElement('div');
+  b.className = 'barre';
+  b.style.height = (22 + (i * 78) / (NB_BARRES - 1)) + '%';
+  jauge.appendChild(b); barres.push(b);
+}
+
+function afficherBarres(n) {
+  barres.forEach((b, i) => {
+    b.className = 'barre' + (i < n ? ' on' : '') +
+      (i < n && n >= 7 ? ' chaud' : '') + (i < n && n >= NB_BARRES ? ' max' : '');
+  });
+}
+
+function rssiVersBarres(rssi) {
+  const t = (rssi - RSSI_LOIN) / (RSSI_PROCHE - RSSI_LOIN);
+  return Math.max(0, Math.min(NB_BARRES, Math.round(t * NB_BARRES)));
+}
+
+// ---------- Mesures lissées ----------
+let mesures = [];       // {rssi, t}
+let derniere = 0;
+let testRssi = null;
+let ecoute = false;
+
+function ajouterMesure(rssi) {
+  const t = Date.now();
+  mesures.push({ rssi, t }); derniere = t;
+  if (mesures.length > LISSAGE) mesures.shift();
+}
+
+function rssiLisse() {
+  if (!mesures.length) return null;
+  return mesures.reduce((s, m) => s + m.rssi, 0) / mesures.length;
+}
+
+function rafraichir() {
+  let rssi = null;
+  if (testRssi !== null) rssi = testRssi;
+  else if (ecoute && Date.now() - derniere < PERTE_SIGNAL_MS) rssi = rssiLisse();
+
+  if (rssi === null) {
+    afficherBarres(0);
+    $('mesure').textContent = '';
+    if (ecoute && !nfcTrouve) $('etat').textContent = 'Signal perdu… avance doucement.';
+    return;
+  }
+  const n = rssiVersBarres(rssi);
+  afficherBarres(n);
+  $('mesure').textContent = Math.round(rssi) + ' dBm';
+  if (nfcTrouve) return;
+  $('etat').textContent = n >= NB_BARRES ? 'Tu brûles !' :
+    n >= 7 ? 'Très chaud !' : n >= 4 ? 'Tu t’approches…' : n >= 1 ? 'Encore loin…' : 'Très loin';
+}
+setInterval(rafraichir, 300);
+
+// ---------- Bluetooth ----------
+$('btnChercher').addEventListener('click', async () => {
+  testRssi = null;
+  nfcTrouve = false; $('cible').classList.remove('trouve');
+  if (!('bluetooth' in navigator)) {
+    erreur('Bluetooth web indisponible. Ouvre cette page avec Chrome sur Android, en HTTPS.');
+    return;
+  }
+  const nomSaisi = $('bleNom').value.trim();
+  const filtres = nomSaisi ? [{ name: nomSaisi }] : [{ namePrefix: 'CP27-' }];
+  try {
+    const dev = await navigator.bluetooth.requestDevice({ filters: filtres });
+    if (typeof dev.watchAdvertisements !== 'function') {
+      erreur('watchAdvertisements manquant. Dans Chrome : chrome://flags → « Experimental Web Platform features » → Activé.');
+      return;
+    }
+    if (!nomSaisi && dev.name) {
+      CIBLE.ble = dev.name; $('bleNom').value = dev.name;
+      try { localStorage.setItem(CLE, dev.name); } catch (e) {}
+    }
+    dev.addEventListener('advertisementreceived', ev => {
+      if (typeof ev.rssi === 'number') ajouterMesure(ev.rssi);
+    });
+    await dev.watchAdvertisements();
+    ecoute = true; mesures = []; derniere = 0;
+    $('etat').textContent = 'Écoute de ' + (dev.name || 'la balise') + '… marche pour t’approcher.';
+    $('btnChercher').textContent = 'Recommencer';
+    demarrerNFC();
+  } catch (e) {
+    if (e.name === 'NotFoundError') $('etat').textContent = 'Aucune balise choisie.';
+    else erreur(e.name + ' : ' + e.message);
+  }
+});
+
+$('bleNom').addEventListener('change', () => {
+  CIBLE.ble = $('bleNom').value.trim();
+  try { localStorage.setItem(CLE, CIBLE.ble); } catch (e) {}
+});
+
+// ---------- Test de la jauge sans balise ----------
+$('test').addEventListener('input', e => { testRssi = Number(e.target.value); });
+$('btnTestOff').addEventListener('click', () => { testRssi = null; });
+
+// ---------- NFC : « Trouvé ! » quand le téléphone lit le tag du DX ----------
+let nfcTrouve = false, nfcActif = false, modeAssocier = false;
+const CLE_NFC = 'dx_nfc_' + CIBLE.id;
+let serieLion = '';
+try { serieLion = localStorage.getItem(CLE_NFC) || ''; } catch (e) {}
+majInfoNfc();
+
+function majInfoNfc() {
+  $('nfcInfo').textContent = serieLion
+    ? 'Tag du lion enregistré : ' + serieLion
+    : 'Aucun tag associé. Tu peux aussi écrire le texte « ' + CIBLE.id + ' » sur le tag avec NFC Tools.';
+}
+
+function texteTag(ev) {
+  const out = [];
+  for (const r of ev.message.records) {
+    try { out.push(new TextDecoder(r.encoding || 'utf-8').decode(r.data)); } catch (e) {}
+  }
+  return out.join(' ');
+}
+
+function surTag(ev) {
+  const serie = (ev.serialNumber || '').toLowerCase();
+  if (modeAssocier) {
+    modeAssocier = false; serieLion = serie;
+    try { localStorage.setItem(CLE_NFC, serie); } catch (e) {}
+    majInfoNfc();
+    $('etat').textContent = 'Tag associé au lion.';
+    return;
+  }
+  const bon = (serieLion && serie === serieLion) ||
+              texteTag(ev).toLowerCase().includes(CIBLE.id);
+  if (bon) {
+    nfcTrouve = true;
+    $('cible').classList.add('trouve');
+    $('etat').textContent = 'Trouvé ! Bravo !';
+    if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+  } else {
+    $('etat').textContent = 'Ce tag n’est pas celui du lion. Cherche encore !';
+  }
+}
+
+async function demarrerNFC() {
+  if (nfcActif) return true;
+  if (!('NDEFReader' in window)) {
+    erreur('NFC web indisponible : utilise Chrome sur Android avec le NFC activé.');
+    return false;
+  }
+  try {
+    const lecteur = new NDEFReader();
+    await lecteur.scan();
+    lecteur.onreading = surTag;
+    nfcActif = true;
+    return true;
+  } catch (e) {
+    erreur('NFC : ' + e.message + ' (essaie « Activer la lecture NFC » dans les réglages)');
+    return false;
+  }
+}
+
+$('btnNfc').addEventListener('click', async () => {
+  if (await demarrerNFC()) $('etat').textContent = 'NFC prêt : approche le téléphone du tag.';
+});
+$('btnAssocier').addEventListener('click', async () => {
+  if (await demarrerNFC()) {
+    modeAssocier = true;
+    $('etat').textContent = 'Approche le téléphone du tag du lion pour l’associer.';
+  }
+});
+
+function erreur(msg) {
+  const e = $('etat'); e.textContent = msg; e.classList.add('erreur');
+  setTimeout(() => e.classList.remove('erreur'), 8000);
+}
+</script>
+</body>
+</html>
